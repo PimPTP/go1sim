@@ -38,6 +38,9 @@ class SpawnHuman(Node):
 
         self.spawn_step = 0
         self.spawn_future = None
+        self.hand_spawned = False
+        self.hand_spawn_pending = False
+        self.hand_spawn_requested = False
 
         self.spawn_cli = self.create_client(SpawnEntity, '/spawn_entity')
         self.set_cli = self.create_client(SetEntityState, '/set_entity_state')
@@ -82,12 +85,12 @@ class SpawnHuman(Node):
         print('Commands:')
         print('  1 x y   : move human (world position, metres)')
         print('  1 yaw   : rotate human (radians)')
-        print('  2 x y z : set hand offset relative to human (metres)')
+        print('  2 x y z : spawn hand and set offset relative to human (metres)')
         print('  2 yaw   : rotate hand relative to human (radians)')
 
 
     def spawn_models(self):
-        if self.spawn_step >= 2:
+        if self.spawn_step >= 1:
             return
 
         if self.spawn_future is not None:
@@ -97,58 +100,92 @@ class SpawnHuman(Node):
             try:
                 result = self.spawn_future.result()
                 if not result.success:
-                    print('[ERROR] Spawn failed:', result.status_message)
+                    print('[ERROR] Human spawn failed:', result.status_message)
                     self.spawn_future = None
                     return
 
-                print('[INFO]', 'Human' if self.spawn_step == 0
-                      else 'Visual hand', 'spawned.')
+                print('[INFO] Human spawned.')
+                with self.pose_lock:
+                    self.human_x = 0.0
+                    self.human_y = 0.0
+                    self.human_z = 0.0
+                    self.human_yaw = 0.0
+                    self.human_pose_received = True
 
-                if self.spawn_step == 0:
-                    with self.pose_lock:
-                        self.human_x = 0.0
-                        self.human_y = 0.0
-                        self.human_z = 0.0
-                        self.human_yaw = 0.0
-                        self.human_pose_received = True
-
-                self.spawn_step += 1
+                self.spawn_step = 1
                 self.spawn_future = None
+                return
 
             except Exception as e:
-                print('[ERROR] Spawn failed:', e)
+                print('[ERROR] Human spawn failed:', e)
                 self.spawn_future = None
                 return
 
         if not self.spawn_cli.service_is_ready():
             return
 
-        if self.spawn_step == 0:
-            model_path = self.human_model_path
-            model_name = self.human_name
-        else:
-            model_path = self.hand_model_path
-            model_name = self.hand_name
-
-        if not os.path.isfile(model_path):
-            print('[ERROR] Model not found:', model_path)
+        if not os.path.isfile(self.human_model_path):
+            print('[ERROR] Model not found:', self.human_model_path)
             return
 
         try:
-            with open(model_path, 'r') as f:
+            with open(self.human_model_path, 'r') as f:
                 xml = f.read()
         except OSError as e:
             print('[ERROR] Cannot read model:', e)
             return
 
         req = SpawnEntity.Request()
-        req.name = model_name
+        req.name = self.human_name
         req.xml = xml
-
-        if self.spawn_step == 0:
-            set_yaw(req.initial_pose.orientation, self.MODEL_YAW_OFFSET)
-
+        set_yaw(req.initial_pose.orientation, self.MODEL_YAW_OFFSET)
         self.spawn_future = self.spawn_cli.call_async(req)
+
+    def spawn_hand(self):
+        if self.hand_spawned or self.hand_spawn_pending:
+            return
+        if not self.spawn_cli.service_is_ready():
+            print('[WAIT] /spawn_entity service is not available.')
+            return
+        if not os.path.isfile(self.hand_model_path):
+            print('[ERROR] Model not found:', self.hand_model_path)
+            return
+
+        try:
+            with open(self.hand_model_path, 'r') as f:
+                xml = f.read()
+        except OSError as e:
+            print('[ERROR] Cannot read hand model:', e)
+            return
+
+        hx, hy, hz, hand_yaw = self.calculate_hand_pose()
+        req = SpawnEntity.Request()
+        req.name = self.hand_name
+        req.xml = xml
+        req.initial_pose.position.x = hx
+        req.initial_pose.position.y = hy
+        req.initial_pose.position.z = hz
+        set_yaw(req.initial_pose.orientation, hand_yaw)
+
+        self.hand_spawn_pending = True
+        future = self.spawn_cli.call_async(req)
+        future.add_done_callback(self.hand_spawn_callback)
+
+    def hand_spawn_callback(self, future):
+        self.hand_spawn_pending = False
+        try:
+            result = future.result()
+            if not result.success:
+                self.hand_spawn_requested = False
+                print('[ERROR] Hand spawn failed:', result.status_message)
+                return
+
+            self.hand_spawned = True
+            self.hand_spawn_requested = False
+            print('[INFO] Visual hand spawned.')
+        except Exception as e:
+            self.hand_spawn_requested = False
+            print('[ERROR] Hand spawn failed:', e)
 
     def model_states_callback(self, msg):
         if self.human_name in msg.name:
@@ -272,7 +309,9 @@ class SpawnHuman(Node):
         return hx, hy, hz, normalize_angle(person_yaw + hand_yaw)
 
     def update_hand_pose(self):
-        if self.spawn_step < 2 or not self.human_pose_received:
+        if self.hand_spawn_requested and not self.hand_spawned and not self.hand_spawn_pending:
+            self.spawn_hand()
+        if not self.hand_spawned or not self.human_pose_received:
             return
         if self.hand_update_pending:
             return
@@ -315,7 +354,7 @@ class SpawnHuman(Node):
             print('[ERROR] Hand update failed:', e)
 
     def terminal_input_loop(self):
-        while self.spawn_step < 2 and rclpy.ok():
+        while self.spawn_step < 1 and rclpy.ok():
             time.sleep(0.5)
 
         while rclpy.ok():
@@ -356,6 +395,9 @@ class SpawnHuman(Node):
                         self.last_hy = y
                         self.last_hz = z
                     print(f'[HAND] Local offset -> ({x:.2f}, {y:.2f}, {z:.2f})')
+                    if not self.hand_spawned:
+                        self.hand_spawn_requested = True
+                        self.spawn_hand()
 
                 elif target == 1:
                     yaw = numbers[0]
