@@ -15,12 +15,6 @@ constexpr double CALF_MAX  = -0.837;
 }
 
 static const Vec3 HIP_FR(0.1881, -0.04675, 0.0);
-static const Vec3 CAM_BASE(0.26, 0.0, 0.1);
-
-inline Vec3 camToBase(const Vec3& p_cam)
-{
-    return p_cam + CAM_BASE;
-}
 
 inline Vec3 baseToLegFR(const Vec3& p_base)
 {
