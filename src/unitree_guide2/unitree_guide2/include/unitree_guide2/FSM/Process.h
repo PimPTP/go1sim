@@ -70,9 +70,7 @@ inline bool solveIK_FR(
     double xp =  std::cos(q_hip) * x
                + std::sin(q_hip) * y2;
 
-    double zp = z;
-
-    double d2 = xp*xp + zp*zp;
+    double d2 = xp*xp + z*z;
 
     // Calf
     double c = (d2 - L_THIGH*L_THIGH - L_CALF*L_CALF)
@@ -92,7 +90,7 @@ inline bool solveIK_FR(
     double k1 = L_THIGH + L_CALF * std::cos(q_calf);
     double k2 = L_CALF  * std::sin(q_calf);
 
-    q_thigh = std::atan2(zp, xp)
+    q_thigh = std::atan2(z, xp)
             - std::atan2(k2, k1);
 
     return true;
